@@ -3,12 +3,13 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../common/constants/api_config.dart';
-import '../../common/constants/api_endpoints.dart';
 import '../../common/constants/app_colors.dart';
 import '../../common/models/user_data.dart';
 import '../../common/services/auth_service.dart';
+import '../../common/services/region_service.dart';
 import '../../common/widgets/common_alert.dart';
 import 'update_profile_page.dart';
 import 'my_receipts_page.dart';
@@ -24,11 +25,23 @@ class DonorsListPage extends StatefulWidget {
 
 class _DonorsListPageState extends State<DonorsListPage> {
   late Future<List<_DonorListItem>> _donorsFuture;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
+  String _toApiUserType(String userTypeName) {
+    return userTypeName.trim();
+  }
 
   @override
   void initState() {
     super.initState();
     _donorsFuture = _fetchDonors();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<List<_DonorListItem>> _fetchDonors() async {
@@ -47,11 +60,12 @@ class _DonorsListPageState extends State<DonorsListPage> {
       print('[DonorsListPage] - userId: ${userData.userID}');
 
       // Build API URL with userTypeName and userId
+      final String apiUserType = _toApiUserType(userData.userTypeName);
       final String apiUrl =
-          '/api/Donor/gerdonorsbyusertypeanduserid?usertype=${userData.userTypeName}&userid=${userData.userID}';
+          '/api/Donor/gerdonorsbyusertypeanduserid?usertype=$apiUserType&userid=${userData.userID}';
       final Uri uri = ApiConfig.uri(apiUrl);
-      final Map<String, String> headers = await AuthService.instance
-          .authenticatedJsonHeaders();
+      final Map<String, String> headers =
+          await AuthService.instance.authenticatedJsonHeaders();
 
       print('[DonorsListPage] URL: $uri');
 
@@ -104,6 +118,40 @@ class _DonorsListPageState extends State<DonorsListPage> {
     });
   }
 
+  Future<void> _callDonor(String phone) async {
+    final String trimmedPhone = phone.trim();
+    if (trimmedPhone.isEmpty) {
+      await CommonAlert.showInfo(
+        context,
+        title: 'No mobile number',
+        message: 'This donor does not have a mobile number.',
+      );
+      return;
+    }
+
+    final Uri uri = Uri(scheme: 'tel', path: trimmedPhone);
+    final bool launched = await launchUrl(uri);
+    if (!launched && mounted) {
+      await CommonAlert.showInfo(
+        context,
+        title: 'Unable to open dialer',
+        message: 'Could not open the phone dialer for this number.',
+      );
+    }
+  }
+
+  List<_DonorListItem> _filterDonors(List<_DonorListItem> donors) {
+    final String query = _searchQuery.trim().toLowerCase();
+    if (query.isEmpty) {
+      return donors;
+    }
+
+    return donors.where((donor) {
+      return donor.name.toLowerCase().contains(query) ||
+          donor.phone.toLowerCase().contains(query);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -115,92 +163,161 @@ class _DonorsListPageState extends State<DonorsListPage> {
             onPressed: _refreshDonors,
             icon: const Icon(Icons.refresh_rounded, size: 20),
           ),
-          IconButton(
-            tooltip: 'Search',
-            onPressed: () => CommonAlert.showInfo(
-              context,
-              title: 'Search',
-              message: 'Search UI can be connected next.',
-            ),
-            icon: const Icon(Icons.search_rounded),
-          ),
           const SizedBox(width: 8),
         ],
       ),
       body: SafeArea(
-        child: FutureBuilder<List<_DonorListItem>>(
-          future: _donorsFuture,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(child: CircularProgressIndicator());
-            }
-
-            if (snapshot.hasError) {
-              return Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      Icons.error_outline_rounded,
-                      size: 48,
-                      color: AppColors.textGrey,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (value) {
+                  setState(() {
+                    _searchQuery = value;
+                  });
+                },
+                decoration: InputDecoration(
+                  hintText: 'Search by donor name or mobile number',
+                  prefixIcon: const Icon(
+                    Icons.search_rounded,
+                    color: AppColors.iconPurple,
+                  ),
+                  suffixIcon: _searchQuery.trim().isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {
+                              _searchQuery = '';
+                            });
+                          },
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                  filled: true,
+                  fillColor: AppColors.surface,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 16,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: const BorderSide(
+                      color: AppColors.borderGrey,
+                      width: 1.2,
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      snapshot.error.toString(),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: AppColors.textGrey,
-                        fontSize: 15,
-                      ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: const BorderSide(
+                      color: AppColors.primaryPurple,
+                      width: 1.6,
                     ),
-                    const SizedBox(height: 24),
-                    FilledButton(
-                      onPressed: _refreshDonors,
-                      child: const Text('Try Again'),
-                    ),
-                  ],
+                  ),
                 ),
-              );
-            }
+              ),
+            ),
+            Expanded(
+              child: FutureBuilder<List<_DonorListItem>>(
+                future: _donorsFuture,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
 
-            final List<_DonorListItem> donors = snapshot.data ?? [];
-            if (donors.isEmpty) {
-              return const Center(child: Text('No donors found'));
-            }
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            size: 48,
+                            color: AppColors.textGrey,
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            snapshot.error.toString(),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: AppColors.textGrey,
+                              fontSize: 15,
+                            ),
+                          ),
+                          const SizedBox(height: 24),
+                          FilledButton(
+                            onPressed: _refreshDonors,
+                            child: const Text('Try Again'),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
 
-            return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              itemCount: donors.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 14),
-              itemBuilder: (context, index) {
-                final donor = donors[index];
-                return _DonorCard(
-                  donor: donor,
-                  onAddReceipt: () => _handleMenuSelection(
-                    context,
-                    donor: donor,
-                    action: _DonorMenuAction.newReceipt,
-                  ),
-                  onMenuSelected: (action) => _handleMenuSelection(
-                    context,
-                    donor: donor,
-                    action: action,
-                  ),
-                );
-              },
-            );
-          },
+                  final List<_DonorListItem> donors = _filterDonors(
+                    snapshot.data ?? [],
+                  );
+                  if (donors.isEmpty) {
+                    return Center(
+                      child: Text(
+                        _searchQuery.trim().isEmpty
+                            ? 'No donors found'
+                            : 'No donors match your search',
+                      ),
+                    );
+                  }
+
+                  return ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    itemCount: donors.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 14),
+                    itemBuilder: (context, index) {
+                      final donor = donors[index];
+                      return _DonorCard(
+                        donor: donor,
+                        onAddReceipt: () => _handleMenuSelection(
+                          context,
+                          donor: donor,
+                          action: _DonorMenuAction.newReceipt,
+                        ),
+                        onCall: () => _callDonor(donor.phone),
+                        onMenuSelected: (action) => _handleMenuSelection(
+                          context,
+                          donor: donor,
+                          action: action,
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  void _handleMenuSelection(
+  Future<void> _handleMenuSelection(
     BuildContext context, {
     required _DonorListItem donor,
     required _DonorMenuAction action,
-  }) {
+  }) async {
+    if (action == _DonorMenuAction.newReceipt) {
+      final bool canCreateReceipt = await _checkReceiptDateValidation(
+        donor,
+      );
+      if (!canCreateReceipt) {
+        return;
+      }
+    }
+
+    if (!context.mounted) {
+      return;
+    }
+
     Widget page;
 
     switch (action) {
@@ -218,7 +335,113 @@ class _DonorsListPageState extends State<DonorsListPage> {
         );
     }
 
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    Navigator.of(context)
+        .push(MaterialPageRoute<dynamic>(builder: (_) => page))
+        .then((result) {
+      if (action == _DonorMenuAction.updateProfile && result == true) {
+        _refreshDonors();
+      }
+    });
+  }
+
+  /// Returns true if the region's receipt date validation allows creating a
+  /// receipt now; shows an "Applicable Date Expired" popup and returns false
+  /// otherwise.
+  Future<bool> _checkReceiptDateValidation(
+    _DonorListItem donor,
+  ) async {
+    final BuildContext localContext = context;
+    int regionId = donor.regionId;
+    if (regionId <= 0) {
+      final UserData? userData = await AuthService.instance.currentUserData();
+      if (!localContext.mounted) return false;
+      regionId = userData?.regionID ?? 0;
+    }
+
+    if (regionId <= 0) {
+      // No region to validate against; let receipt creation proceed as before.
+      return true;
+    }
+
+    if (!localContext.mounted) return false;
+
+    // Show loading dialog
+    showDialog<void>(
+      context: localContext,
+      barrierDismissible: false,
+      builder: (BuildContext dialogContext) {
+        return const Center(
+          child: CircularProgressIndicator(
+            valueColor: AlwaysStoppedAnimation<Color>(AppColors.primaryPurple),
+          ),
+        );
+      },
+    );
+
+    try {
+      final String message = await RegionService.instance
+          .checkReceiptDateValidation(
+        receiptDate: DateTime.now(),
+        regionId: regionId,
+      );
+
+      // Dismiss loading dialog
+      if (localContext.mounted) {
+        Navigator.of(localContext).pop();
+      } else {
+        return false;
+      }
+
+      if (message.toUpperCase() == 'OK') {
+        return true;
+      }
+
+      // Resolve region name
+      String regionName = '';
+      final UserData? userData = await AuthService.instance.currentUserData();
+      if (!localContext.mounted) return false;
+      if (userData != null && userData.regionID == regionId) {
+        regionName = userData.regionName;
+      } else {
+        try {
+          final List<RegionOption> regions =
+              await RegionService.instance.fetchRegions();
+          if (!localContext.mounted) return false;
+          final RegionOption region = regions.firstWhere(
+            (r) => r.regionId == regionId,
+            orElse: () => const RegionOption(regionId: 0, regionName: ''),
+          );
+          regionName = region.regionName;
+        } catch (_) {}
+      }
+
+      if (!localContext.mounted) return false;
+
+      if (regionName.isEmpty) {
+        regionName = 'this region';
+      }
+
+      await CommonAlert.showWarning(
+        localContext,
+        title: 'Applicable Date Expired',
+        message: 'The applicable date for the region $regionName is expired. Please update the applicable date so that the receipt can be created.',
+      );
+      return false;
+    } catch (error) {
+      // Dismiss loading dialog
+      if (localContext.mounted) {
+        Navigator.of(localContext).pop();
+      } else {
+        return false;
+      }
+
+      await CommonAlert.showWarning(
+        localContext,
+        title: 'Validation Failed',
+        message: 'Could not verify the receipt date. Please try again.',
+      );
+      return false;
+    }
   }
 }
 
@@ -265,14 +488,16 @@ class _DonorListItem {
       donorId: _parseInt(
         json['donorId'] ?? json['donorID'] ?? json['id'] ?? json['ID'],
       ),
-      name:
-          json['donorName']?.toString() ??
+      name: json['donorName']?.toString() ??
           json['name']?.toString() ??
           'Unknown',
       membership: json['membership']?.toString() ?? 'Member',
       addressLines: _parseAddressLines(json),
       email: json['email']?.toString() ?? '',
-      phone: json['mobileNo']?.toString() ?? json['phone']?.toString() ?? '',
+      phone: json['mobile']?.toString() ??
+          json['mobileNo']?.toString() ??
+          json['phone']?.toString() ??
+          '',
       regionId: _parseInt(json['regionID'] ?? json['regionId']),
       dependents: _parseDependents(json),
       avatarUrl: avatarUrl,
@@ -338,13 +563,12 @@ class _DonorListItem {
     return value
         .whereType<Map<String, dynamic>>()
         .map((entry) {
-          final String name =
-              (entry['relationName'] ??
-                      entry['dependentName'] ??
-                      entry['name'] ??
-                      '')
-                  .toString()
-                  .trim();
+          final String name = (entry['relationName'] ??
+                  entry['dependentName'] ??
+                  entry['name'] ??
+                  '')
+              .toString()
+              .trim();
           final String relation =
               (entry['relationshipToDonor'] ?? entry['relation'] ?? '')
                   .toString()
@@ -398,11 +622,13 @@ class _DonorCard extends StatelessWidget {
     required this.donor,
     required this.onMenuSelected,
     required this.onAddReceipt,
+    required this.onCall,
   });
 
   final _DonorListItem donor;
   final ValueChanged<_DonorMenuAction> onMenuSelected;
   final VoidCallback onAddReceipt;
+  final VoidCallback onCall;
 
   @override
   Widget build(BuildContext context) {
@@ -429,19 +655,23 @@ class _DonorCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      donor.name.toUpperCase(),
-                      maxLines: 1,
+                      donor.phone.trim().isEmpty
+                          ? donor.name.toUpperCase()
+                          : '${donor.name.toUpperCase()} - ${donor.phone}',
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w800,
-                        letterSpacing: 0.3,
+                        height: 1.12,
+                        letterSpacing: 0.2,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  _QuickAddReceiptButton(onTap: onAddReceipt),
                   const SizedBox(width: 8),
+                  _QuickAddReceiptButton(onTap: onAddReceipt),
+                  const SizedBox(width: 6),
                   _MenuButton(onSelected: onMenuSelected),
                 ],
               ),
@@ -565,18 +795,16 @@ class _DonorCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 14),
-                      const Icon(
-                        Icons.call_rounded,
-                        size: 18,
-                        color: AppColors.statusBarPink,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        donor.phone,
-                        style: const TextStyle(
-                          color: AppColors.textGrey,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                      InkWell(
+                        onTap: onCall,
+                        borderRadius: BorderRadius.circular(999),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.call_rounded,
+                            size: 18,
+                            color: AppColors.statusBarPink,
+                          ),
                         ),
                       ),
                     ],
@@ -607,12 +835,12 @@ class _QuickAddReceiptButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           onTap: onTap,
           child: const SizedBox(
-            width: 34,
-            height: 34,
+            width: 30,
+            height: 30,
             child: Icon(
               Icons.receipt_long_rounded,
               color: Colors.white,
-              size: 18,
+              size: 17,
             ),
           ),
         ),
@@ -643,7 +871,7 @@ class _Avatar extends StatelessWidget {
     return '$first$second';
   }
 
-  ImageProvider? _getImageProvider() {
+  MemoryImage? _getMemoryImage() {
     if (photoBase64 != null && photoBase64!.isNotEmpty) {
       try {
         String base64Data = photoBase64!;
@@ -656,26 +884,46 @@ class _Avatar extends StatelessWidget {
         return null;
       }
     }
-
-    if (avatarUrl != null && avatarUrl!.isNotEmpty) {
-      return NetworkImage(avatarUrl!);
-    }
-
     return null;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return CircleAvatar(
-      radius: 38,
-      backgroundColor: AppColors.lavender,
-      foregroundImage: _getImageProvider(),
+  Widget _buildFallback() {
+    return Center(
       child: Text(
         _initials,
         style: const TextStyle(
           color: AppColors.primaryPurple,
           fontSize: 22,
           fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MemoryImage? memoryImage = _getMemoryImage();
+
+    return CircleAvatar(
+      radius: 38,
+      backgroundColor: AppColors.lavender,
+      child: ClipOval(
+        child: SizedBox(
+          width: 76,
+          height: 76,
+          child: memoryImage != null
+              ? Image(
+                  image: memoryImage,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => _buildFallback(),
+                )
+              : (avatarUrl != null && avatarUrl!.isNotEmpty)
+                  ? Image.network(
+                      avatarUrl!,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => _buildFallback(),
+                    )
+                  : _buildFallback(),
         ),
       ),
     );
@@ -690,8 +938,8 @@ class _MenuButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 34,
-      height: 34,
+      width: 30,
+      height: 30,
       decoration: BoxDecoration(
         color: AppColors.primaryPurple,
         borderRadius: BorderRadius.circular(12),
@@ -720,7 +968,7 @@ class _MenuButton extends StatelessWidget {
           ),
         ],
         child: const Center(
-          child: Icon(Icons.more_vert_rounded, color: Colors.white, size: 20),
+          child: Icon(Icons.more_vert_rounded, color: Colors.white, size: 18),
         ),
       ),
     );

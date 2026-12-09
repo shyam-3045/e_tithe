@@ -19,6 +19,7 @@ class ReceiptRecord {
     required this.amount,
     required this.fundType,
     required this.isCancelled,
+    required this.mobile,
     this.notes = '',
   });
 
@@ -65,11 +66,16 @@ class ReceiptRecord {
         json['fundType'] ?? json['particulars'] ?? json['purpose'],
         fallback: 'General Donation',
       ),
-      isCancelled:
-          _parseBool(
-            json['isCancelled'] ?? json['cancelled'] ?? json['isActive'],
+      isCancelled: _parseBool(
+            json['isCancelled'] ??
+                json['cancelled'] ??
+                json['cancel'] ??
+                json['isCancelledReceipt'],
           ) ??
           false,
+      mobile: _string(
+        json['mobile'] ?? json['mobileNumber'] ?? json['phone'],
+      ),
       notes: _string(
         json['notes'] ?? json['note'] ?? json['remarks'] ?? json['message'],
       ),
@@ -87,6 +93,7 @@ class ReceiptRecord {
   final double amount;
   final String fundType;
   final bool isCancelled;
+  final String mobile;
   final String notes;
 
   static int _parseInt(Object? value) {
@@ -180,11 +187,16 @@ class ReceiptFundDetail {
     required this.companyId,
     required this.companyName,
     required this.regionName,
+    required this.regionAddress,
     required this.companyAddress,
     required this.email,
     required this.mobile,
     required this.fundName,
     required this.amount,
+    required this.donorMobile,
+    required this.donorEmail,
+    required this.donorAddress,
+    required this.signURL,
   });
 
   factory ReceiptFundDetail.fromJson(Map<String, dynamic> json) {
@@ -192,22 +204,33 @@ class ReceiptFundDetail {
       companyId: _parseInt(json['companyID'] ?? json['companyId']),
       companyName: _string(json['companyName']),
       regionName: _string(json['regionName']),
+      regionAddress: _string(json['regionAddress']),
       companyAddress: _string(json['companyAddress']),
       email: _string(json['email']),
       mobile: _string(json['mobile']),
-      fundName: _string(json['fundName'] ?? json['fundType'] ?? json['particulars']),
+      fundName:
+          _string(json['fundName'] ?? json['fundType'] ?? json['particulars']),
       amount: _parseDouble(json['amount']),
+      donorMobile: _string(json['donorMobile'] ?? json['donorPhone']),
+      donorEmail: _string(json['donorEmail']),
+      donorAddress: _string(json['donorAddress']),
+      signURL: _string(json['signURL'] ?? json['signUrl']),
     );
   }
 
   final int companyId;
   final String companyName;
   final String regionName;
+  final String regionAddress;
   final String companyAddress;
   final String email;
   final String mobile;
   final String fundName;
   final double amount;
+  final String donorMobile;
+  final String donorEmail;
+  final String donorAddress;
+  final String signURL;
 
   static int _parseInt(Object? value) {
     if (value is int) return value;
@@ -242,17 +265,16 @@ class ReceiptService {
         'ReceiptDate': receiptDate,
       },
     );
-    final Map<String, String> headers = await AuthService.instance
-        .authenticatedJsonHeaders();
+    final Map<String, String> headers =
+        await AuthService.instance.authenticatedJsonHeaders();
 
     final http.Response response = await _client.get(uri, headers: headers);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final String message =
           _extractErrorMessage(response.body) ?? response.body.trim();
-      final String suffix = message.isEmpty
-          ? 'Status ${response.statusCode}'
-          : message;
+      final String suffix =
+          message.isEmpty ? 'Status ${response.statusCode}' : message;
       throw Exception('Failed to generate receipt number. $suffix');
     }
 
@@ -284,12 +306,49 @@ class ReceiptService {
     throw Exception('Unexpected receipt number response.');
   }
 
+  Future<String> getUserSignUrl({
+    required int userType,
+    required int userId,
+  }) async {
+    try {
+      final Uri uri = ApiConfig.uri(
+        '/api/Receipt/GetUserSignUrl?userType=$userType&userId=$userId',
+      );
+      final Map<String, String> headers =
+          await AuthService.instance.authenticatedJsonHeaders();
+
+      print('[API] Fetching Sign URL: $uri');
+      final http.Response response = await _client.get(uri, headers: headers);
+      print('[API] Sign URL Response: ${response.statusCode} ${response.body}');
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final String body = response.body.trim();
+        if (body.isEmpty) return '';
+        try {
+          final decoded = jsonDecode(body);
+          if (decoded is Map<String, dynamic>) {
+            return (decoded['signURL'] ?? decoded['signUrl'] ?? '').toString();
+          }
+          return decoded.toString();
+        } catch (_) {
+          if (body.startsWith('"') && body.endsWith('"') && body.length > 1) {
+            return body.substring(1, body.length - 1);
+          }
+          return body;
+        }
+      }
+    } catch (e) {
+      print('[API] Error fetching Sign URL: $e');
+    }
+    return '';
+  }
+
   Future<Map<String, dynamic>> createReceipt({
     required Map<String, dynamic> payload,
   }) async {
     final Uri uri = ApiConfig.uri(ApiEndpoints.receipt);
-    final Map<String, String> headers = await AuthService.instance
-        .authenticatedJsonHeaders();
+    final Map<String, String> headers =
+        await AuthService.instance.authenticatedJsonHeaders();
 
     final Map<String, dynamic> requestBody = <String, dynamic>{
       'receiptDto': payload,
@@ -327,10 +386,21 @@ class ReceiptService {
     return <String, dynamic>{'data': decoded};
   }
 
-  Future<List<ReceiptRecord>> fetchReceipts() async {
-    final Uri uri = ApiConfig.uri(ApiEndpoints.receipt);
-    final Map<String, String> headers = await AuthService.instance
-        .authenticatedJsonHeaders();
+  Future<List<ReceiptRecord>> fetchReceipts({
+    required String repType,
+    required int repId,
+    required DateTime receiptDate,
+  }) async {
+    final Uri uri =
+        ApiConfig.uri(ApiEndpoints.receiptByRepTypeRepIdAndReceiptDate).replace(
+      queryParameters: <String, String>{
+        'repType': repType,
+        'repId': repId.toString(),
+        'receiptDate': _toApiDate(receiptDate),
+      },
+    );
+    final Map<String, String> headers =
+        await AuthService.instance.authenticatedJsonHeaders();
 
     print('[API] URL: $uri');
     print('[API] Payload: N/A');
@@ -351,14 +421,22 @@ class ReceiptService {
         .toList();
   }
 
+  String _toApiDate(DateTime value) {
+    final String yyyy = value.year.toString().padLeft(4, '0');
+    final String mm = value.month.toString().padLeft(2, '0');
+    final String dd = value.day.toString().padLeft(2, '0');
+    return '$yyyy-$mm-$dd';
+  }
+
   Future<List<ReceiptFundDetail>> fetchReceiptFundDetails(int receiptId) async {
-    final Uri uri = ApiConfig.uri('/api/Receipt/GetReceiptFundDetailsByReceiptId').replace(
+    final Uri uri =
+        ApiConfig.uri('/api/Receipt/GetReceiptFundDetailsByReceiptId').replace(
       queryParameters: <String, String>{
         'receiptId': receiptId.toString(),
       },
     );
-    final Map<String, String> headers = await AuthService.instance
-        .authenticatedJsonHeaders();
+    final Map<String, String> headers =
+        await AuthService.instance.authenticatedJsonHeaders();
 
     print('[API] URL: $uri');
 

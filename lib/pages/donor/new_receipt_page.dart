@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../common/constants/app_colors.dart';
 import '../../common/models/user_data.dart';
@@ -8,8 +11,10 @@ import '../../common/services/donor_service.dart';
 import '../../common/services/fund_service.dart';
 import '../../common/services/payment_mode_service.dart';
 import '../../common/services/receipt_service.dart';
+import '../../common/services/region_service.dart';
 import '../../common/services/user_service.dart';
 import '../../common/widgets/common_alert.dart';
+import 'receipt_submission_success_page.dart';
 
 class NewReceiptPage extends StatefulWidget {
   const NewReceiptPage({
@@ -103,8 +108,8 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
     });
 
     try {
-      final List<PaymentModeInfo> modes = await PaymentModeService.instance
-          .fetchPaymentModes();
+      final List<PaymentModeInfo> modes =
+          await PaymentModeService.instance.fetchPaymentModes();
       if (!mounted) return;
 
       setState(() {
@@ -154,8 +159,8 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
     });
 
     try {
-      final List<CompanyInfo> companies = await CompanyService.instance
-          .fetchCompanies();
+      final List<CompanyInfo> companies =
+          await CompanyService.instance.fetchCompanies();
       if (!mounted) return;
 
       setState(() {
@@ -209,9 +214,8 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
     }
 
     final Set<int> takenFundIds = _payments.map((e) => e.fundId).toSet();
-    final List<FundInfo> availableFunds = _funds
-        .where((f) => !takenFundIds.contains(f.fundId))
-        .toList();
+    final List<FundInfo> availableFunds =
+        _funds.where((f) => !takenFundIds.contains(f.fundId)).toList();
 
     if (availableFunds.isEmpty) {
       await CommonAlert.showInfo(
@@ -237,14 +241,13 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
 
     final _ReceiptPaymentEntry? created =
         await showDialog<_ReceiptPaymentEntry>(
-          context: context,
-          barrierDismissible: false,
-          builder: (context) => _AmountDetailDialog(
-            funds: _funds,
-            takenFundIds: takenFundIds,
-            paymentModes: _paymentModes,
-          ),
-        );
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _AmountDetailDialog(
+        funds: _funds,
+        takenFundIds: takenFundIds,
+      ),
+    );
 
     if (created == null) return;
 
@@ -262,10 +265,6 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
 
     if (_payments.isEmpty) {
       errors.add('Please add at least one payment (Add Pay).');
-    }
-
-    if (_notesController.text.trim().isEmpty) {
-      errors.add('Please enter Notes.');
     }
 
     if (_companies.isNotEmpty && _selectedCompany == null) {
@@ -298,6 +297,7 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
           companyId: _selectedCompany?.companyId ?? 0,
           companyName: _selectedCompany?.companyName ?? '',
           notes: _notesController.text.trim(),
+          paymentModes: List<PaymentModeInfo>.unmodifiable(_paymentModes),
           payments: List<_ReceiptPaymentEntry>.unmodifiable(_payments),
           totalAmount: _totalAmount,
         ),
@@ -585,17 +585,6 @@ class _NewReceiptPageState extends State<NewReceiptPage> {
                         ? const Text('Loading companies...')
                         : const Text('Select company'),
                   ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _notesController,
-                    decoration: _fieldDecoration(
-                      label: 'Notes',
-                      icon: Icons.notes_rounded,
-                    ),
-                    minLines: 2,
-                    maxLines: 3,
-                    textInputAction: TextInputAction.done,
-                  ),
                 ],
               ),
               const SizedBox(height: 18),
@@ -672,13 +661,11 @@ class _ReceiptPaymentEntry {
     required this.fundId,
     required this.fundName,
     required this.amount,
-    required this.mode,
   });
 
   final int fundId;
   final String fundName;
   final double amount;
-  final PaymentModeInfo mode;
 }
 
 class _DonorHeaderCard extends StatelessWidget {
@@ -798,15 +785,6 @@ class _PaymentRowCard extends StatelessWidget {
                     color: AppColors.textDark,
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  item.mode.name,
-                  style: const TextStyle(
-                    color: AppColors.textGrey,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ],
@@ -931,12 +909,10 @@ class _AmountDetailDialog extends StatefulWidget {
   const _AmountDetailDialog({
     required this.funds,
     required this.takenFundIds,
-    required this.paymentModes,
   });
 
   final List<FundInfo> funds;
   final Set<int> takenFundIds;
-  final List<PaymentModeInfo> paymentModes;
 
   @override
   State<_AmountDetailDialog> createState() => _AmountDetailDialogState();
@@ -947,7 +923,6 @@ class _AmountDetailDialogState extends State<_AmountDetailDialog> {
 
   late FundInfo _selectedFund;
   final _amountController = TextEditingController();
-  PaymentModeInfo? _selectedMode;
 
   @override
   void initState() {
@@ -958,19 +933,14 @@ class _AmountDetailDialogState extends State<_AmountDetailDialog> {
         .toList();
 
     final FundInfo? preferred = available.cast<FundInfo?>().firstWhere(
-      (fund) => (fund?.fundName ?? '').toLowerCase() == 'general donation',
-      orElse: () => null,
-    );
+          (fund) => (fund?.fundName ?? '').toLowerCase() == 'general donation',
+          orElse: () => null,
+        );
 
-    _selectedFund =
-        preferred ??
+    _selectedFund = preferred ??
         (available.isNotEmpty
             ? available.first
             : const FundInfo(fundId: 0, fundName: 'General Donation'));
-
-    if (widget.paymentModes.isNotEmpty) {
-      _selectedMode = widget.paymentModes.first;
-    }
   }
 
   @override
@@ -1004,16 +974,7 @@ class _AmountDetailDialogState extends State<_AmountDetailDialog> {
       return;
     }
 
-    if (_selectedMode == null) {
-      await CommonAlert.showInfo(
-        context,
-        title: 'Payment mode missing',
-        message: 'Please select a payment mode.',
-      );
-      return;
-    }
-
-    // TODO(API): You can validate fund type/mode rules here.
+    // TODO(API): You can validate fund type rules here.
 
     if (!mounted) return;
 
@@ -1022,7 +983,6 @@ class _AmountDetailDialogState extends State<_AmountDetailDialog> {
         fundId: _selectedFund.fundId,
         fundName: _selectedFund.fundName,
         amount: amount,
-        mode: _selectedMode!,
       ),
     );
   }
@@ -1128,51 +1088,6 @@ class _AmountDetailDialogState extends State<_AmountDetailDialog> {
                   return null;
                 },
               ),
-              const SizedBox(height: 12),
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: AppColors.statusBarPink.withOpacity(0.55),
-                    width: 1.4,
-                  ),
-                ),
-                child: widget.paymentModes.isEmpty
-                    ? const Padding(
-                        padding: EdgeInsets.all(12),
-                        child: Text(
-                          'No payment modes available.',
-                          style: TextStyle(
-                            color: AppColors.textGrey,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      )
-                    : Column(
-                        children: widget.paymentModes
-                            .map(
-                              (mode) => RadioListTile<PaymentModeInfo>(
-                                value: mode,
-                                groupValue: _selectedMode,
-                                activeColor: AppColors.statusBarPink,
-                                title: Text(
-                                  mode.name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                onChanged: (value) {
-                                  if (value == null) return;
-                                  setState(() {
-                                    _selectedMode = value;
-                                  });
-                                },
-                              ),
-                            )
-                            .toList(),
-                      ),
-              ),
             ],
           ),
         ),
@@ -1214,6 +1129,7 @@ class _ReceiptSignaturePage extends StatefulWidget {
     required this.companyId,
     required this.companyName,
     required this.notes,
+    required this.paymentModes,
     required this.payments,
     required this.totalAmount,
   });
@@ -1227,6 +1143,7 @@ class _ReceiptSignaturePage extends StatefulWidget {
   final int companyId;
   final String companyName;
   final String notes;
+  final List<PaymentModeInfo> paymentModes;
   final List<_ReceiptPaymentEntry> payments;
   final double totalAmount;
 
@@ -1236,12 +1153,370 @@ class _ReceiptSignaturePage extends StatefulWidget {
 
 class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
   bool _isSubmitting = false;
+  late final TextEditingController _notesController;
+  PaymentModeInfo? _selectedPaymentMode;
+
+  bool _isLoadingUpi = false;
+  String? _upiId;
+  String? _upiError;
+
+  final TextEditingController _transactionIdController =
+      TextEditingController();
+  final TextEditingController _bankNameController = TextEditingController();
+  final TextEditingController _chequeNoController = TextEditingController();
+  final TextEditingController _chequeDateController = TextEditingController();
+  DateTime? _chequeDate;
+
+  @override
+  void initState() {
+    super.initState();
+    _notesController = TextEditingController(text: widget.notes);
+
+    final DateTime today = DateTime.now();
+    _chequeDate = today;
+    _chequeDateController.text = '${today.day.toString().padLeft(2, '0')}/'
+        '${today.month.toString().padLeft(2, '0')}/'
+        '${today.year}';
+  }
+
+  @override
+  void dispose() {
+    _notesController.dispose();
+    _transactionIdController.dispose();
+    _bankNameController.dispose();
+    _chequeNoController.dispose();
+    _chequeDateController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickChequeDate() async {
+    final DateTime now = DateTime.now();
+    final DateTime? pickedDate = await showDatePicker(
+      context: context,
+      initialDate: _chequeDate ?? now,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(now.year + 1),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: AppColors.primaryPurple,
+              onPrimary: Colors.white,
+              surface: AppColors.surface,
+              onSurface: AppColors.textDark,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (pickedDate == null) return;
+
+    setState(() {
+      _chequeDate = pickedDate;
+      _chequeDateController.text =
+          '${pickedDate.day.toString().padLeft(2, '0')}/'
+          '${pickedDate.month.toString().padLeft(2, '0')}/'
+          '${pickedDate.year}';
+    });
+  }
+
+  String _normalizeRepType(String userTypeName) {
+    return userTypeName.trim();
+  }
 
   String _dateOnly(DateTime dateTime) {
     final DateTime local = dateTime.toLocal();
     final String month = local.month.toString().padLeft(2, '0');
     final String day = local.day.toString().padLeft(2, '0');
     return '${local.year}-$month-$day';
+  }
+
+  Future<int> _resolveRegionId() async {
+    final UserDetails user = await _resolveCurrentUser();
+    final DonorDetails donor = await DonorService.instance.fetchDonorById(
+      widget.donorId,
+    );
+    return (widget.regionId != null && widget.regionId! > 0)
+        ? widget.regionId!
+        : (donor.regionId > 0 ? donor.regionId : user.regionId);
+  }
+
+  Future<void> _loadUpiId() async {
+    setState(() {
+      _isLoadingUpi = true;
+      _upiError = null;
+      _upiId = null;
+    });
+
+    try {
+      final int regionId = await _resolveRegionId();
+      if (regionId <= 0) {
+        throw Exception('Region not found for this donor.');
+      }
+
+      final List<RegionOption> regions = await RegionService.instance
+          .fetchRegions();
+      final RegionOption region = regions.firstWhere(
+        (option) => option.regionId == regionId,
+        orElse: () => throw Exception('Region not found.'),
+      );
+
+      final String upiId = await RegionService.instance.fetchUpiIdByRegionName(
+        region.regionName,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _upiId = upiId;
+        _isLoadingUpi = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingUpi = false;
+        _upiError = 'Could not load UPI details for this region.';
+      });
+    }
+  }
+
+  Widget _buildUpiQrCard() {
+    if (_selectedPaymentMode == null) return const SizedBox.shrink();
+
+    final String modeName = _selectedPaymentMode!.name.toLowerCase();
+    if (modeName != 'upi') return const SizedBox.shrink();
+
+    if (_isLoadingUpi) {
+      return Container(
+        margin: const EdgeInsets.only(top: 16),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.borderGrey),
+        ),
+        child: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_upiError != null) {
+      return Container(
+        margin: const EdgeInsets.only(top: 16),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.borderGrey),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _upiError!,
+              style: const TextStyle(color: AppColors.textGrey, fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _loadUpiId,
+                child: const Text('Retry'),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final String upiId = _upiId ?? '';
+    if (upiId.isEmpty) {
+      return Container(
+        margin: const EdgeInsets.only(top: 16),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.borderGrey),
+        ),
+        child: const Text(
+          'No UPI ID configured for this region.',
+          style: TextStyle(color: AppColors.textGrey, fontSize: 14),
+        ),
+      );
+    }
+
+    final double amount = widget.totalAmount;
+    final String upiUrl = 'upi://pay?pa=$upiId&pn=${Uri.encodeComponent('eTithe')}&am=${amount.toStringAsFixed(2)}&cu=INR';
+
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.borderGrey),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 10,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(
+                Icons.qr_code_2_rounded,
+                color: AppColors.primaryPurple,
+                size: 24,
+              ),
+              SizedBox(width: 8),
+              Text(
+                'UPI Payment QR',
+                style: TextStyle(
+                  color: AppColors.textDark,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.borderGrey.withOpacity(0.5)),
+              ),
+              child: QrImageView(
+                data: upiUrl,
+                version: QrVersions.auto,
+                size: 180,
+                eyeStyle: const QrEyeStyle(
+                  eyeShape: QrEyeShape.square,
+                  color: Colors.black,
+                ),
+                dataModuleStyle: const QrDataModuleStyle(
+                  dataModuleShape: QrDataModuleShape.square,
+                  color: Colors.black,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Amount to Pay: ₹${amount.toStringAsFixed(2)}',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: AppColors.primaryPurple,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.softPurple.withOpacity(0.5),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Text(
+                  'UPI ID',
+                  style: TextStyle(
+                    color: AppColors.textGrey,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  upiId,
+                  style: const TextStyle(
+                    color: AppColors.textDark,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPaymentDetailFields() {
+    if (_selectedPaymentMode == null) return const SizedBox.shrink();
+
+    final String modeName = _selectedPaymentMode!.name.trim().toLowerCase();
+    final bool isUpi = modeName == 'upi';
+    final bool isCheque = modeName == 'cheque';
+
+    if (!isUpi && !isCheque) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.borderGrey),
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isCheque) ...[
+            TextFormField(
+              controller: _bankNameController,
+              decoration: _fieldDecoration(
+                label: 'Bank Name',
+                icon: Icons.account_balance_rounded,
+              ),
+              textInputAction: TextInputAction.next,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _chequeNoController,
+              decoration: _fieldDecoration(
+                label: 'Cheque No',
+                icon: Icons.numbers_rounded,
+              ),
+              textInputAction: TextInputAction.next,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _chequeDateController,
+              readOnly: true,
+              onTap: _pickChequeDate,
+              decoration: _fieldDecoration(
+                label: 'Cheque Date',
+                icon: Icons.calendar_month_rounded,
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+          TextFormField(
+            controller: _transactionIdController,
+            decoration: _fieldDecoration(
+              label: 'Transaction ID',
+              icon: Icons.confirmation_number_rounded,
+            ),
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            textInputAction: TextInputAction.done,
+          ),
+        ],
+      ),
+    );
   }
 
   Future<UserDetails> _resolveCurrentUser() async {
@@ -1264,28 +1539,27 @@ class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
     return UserService.instance.fetchUserById(userId);
   }
 
-  String _combinedPaymentMode() {
-    final Set<String> modes = widget.payments.map((p) => p.mode.name).toSet();
-    if (modes.length == 1) {
-      return modes.first;
-    }
-    return 'MIXED';
-  }
-
   Future<Map<String, dynamic>> _buildReceiptPayload() async {
     final UserDetails user = await _resolveCurrentUser();
+    final UserData? cachedUserData =
+        await AuthService.instance.currentUserData();
     final DonorDetails donor = await DonorService.instance.fetchDonorById(
       widget.donorId,
+    );
+
+    final String signUrl = await ReceiptService.instance.getUserSignUrl(
+      userType: user.userTypeId,
+      userId: user.userId,
     );
 
     final DateTime now = DateTime.now();
     final String utcNow = now.toUtc().toIso8601String();
     final String paymentMonth = '${widget.month}-${widget.year}';
-    final String paymentMode = _combinedPaymentMode();
+    final String paymentMode = _selectedPaymentMode?.name.trim() ?? '';
     final int totalAmount = widget.totalAmount.round();
     final String createdBy = user.userName;
     final String modifiedBy = user.userName;
-    final String notes = widget.notes.trim();
+    final String notes = _notesController.text.trim();
     final String companyName = widget.companyName;
     final int regionId = (widget.regionId != null && widget.regionId! > 0)
         ? widget.regionId!
@@ -1295,21 +1569,28 @@ class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
       receiptDate: _dateOnly(now),
     );
     final String regionName = regionId.toString();
-    final String repType = user.userTypeId.toString();
+    final String repType =
+        _normalizeRepType(cachedUserData?.userTypeName ?? '');
     final String repName = user.userName;
     const int receiptId = 0;
+
+    final String bankName = _bankNameController.text.trim();
+    final String chequeNo = _chequeNoController.text.trim();
+    final int transactionId =
+        int.tryParse(_transactionIdController.text.trim()) ?? 0;
+    final String chequeDate = (_chequeDate ?? now).toUtc().toIso8601String();
 
     final List<Map<String, dynamic>> receiptLines = widget.payments.map((item) {
       return <String, dynamic>{
         'ReceiptLineID': 0,
         'ReceiptID': receiptId,
         'Amount': item.amount.round(),
-        'BankName': 'N/A',
-        'ChequeDate': utcNow,
-        'ChequeNo': 'N/A',
+        'bankName': bankName.isEmpty ? 'N/A' : bankName,
+        'chequeDate': chequeDate,
+        'chequeNo': chequeNo.isEmpty ? 'N/A' : chequeNo,
         'FundID': item.fundId,
         'FundName': item.fundName,
-        'PaymentMode': item.mode.name,
+        'PaymentMode': paymentMode,
         'Deleted': false,
         'CreatedOn': utcNow,
         'CreatedBy': createdBy,
@@ -1327,7 +1608,7 @@ class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
       'RepID': user.userId,
       'Notes': notes,
       'PaymentMonth': paymentMonth,
-      'SignURL': '',
+      'SignURL': signUrl,
       'Deleted': false,
       'CreatedOn': utcNow,
       'CreatedBy': createdBy,
@@ -1342,12 +1623,27 @@ class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
       'RepType': repType,
       'RepName': repName,
       'DonorName': donor.name,
+      'Mobile': '',
+      'transactionID': transactionId,
       'ReceiptLines': receiptLines,
     };
   }
 
   Future<void> _handleSubmit() async {
     if (_isSubmitting) return;
+
+    final List<String> errors = <String>[];
+    if (_selectedPaymentMode == null) {
+      errors.add('Please select Tenders.');
+    }
+    if (errors.isNotEmpty) {
+      await CommonAlert.showInfo(
+        context,
+        title: 'Incomplete',
+        message: errors.join('\n'),
+      );
+      return;
+    }
 
     final bool? confirm = await showDialog<bool>(
       context: context,
@@ -1395,12 +1691,11 @@ class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
 
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Receipt added successfully.')),
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => const ReceiptSubmissionSuccessPage(),
+        ),
       );
-
-      Navigator.of(context).pop();
-      Navigator.of(context).pop();
     } catch (error) {
       if (!mounted) return;
       await CommonAlert.showInfo(
@@ -1500,6 +1795,85 @@ class _ReceiptSignaturePageState extends State<_ReceiptSignaturePage> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppColors.borderGrey),
+                ),
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Tenders',
+                      style: TextStyle(
+                        color: AppColors.textGrey,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<PaymentModeInfo>(
+                      value: _selectedPaymentMode,
+                      isExpanded: true,
+                      decoration: _fieldDecoration(
+                        label: '',
+                        icon: Icons.account_balance_wallet_rounded,
+                      ),
+                      dropdownColor: AppColors.surface,
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        color: AppColors.textGrey,
+                      ),
+                      hint: const Text('Select mode'),
+                      items: widget.paymentModes
+                          .map(
+                            (mode) => DropdownMenuItem<PaymentModeInfo>(
+                              value: mode,
+                              child: Text(
+                                mode.name,
+                                style: const TextStyle(
+                                  color: AppColors.textDark,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        setState(() {
+                          _selectedPaymentMode = value;
+                        });
+                        if (value != null &&
+                            value.name.trim().toLowerCase() == 'upi') {
+                          _loadUpiId();
+                        } else if (_upiId != null || _upiError != null) {
+                          setState(() {
+                            _upiId = null;
+                            _upiError = null;
+                            _isLoadingUpi = false;
+                          });
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              _buildUpiQrCard(),
+              _buildPaymentDetailFields(),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _notesController,
+                decoration: _fieldDecoration(
+                  label: 'Notes',
+                  icon: Icons.notes_rounded,
+                ),
+                minLines: 2,
+                maxLines: 3,
+                textInputAction: TextInputAction.done,
               ),
             ],
           ),

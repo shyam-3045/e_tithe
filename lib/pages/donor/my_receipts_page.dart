@@ -1,14 +1,14 @@
 import 'dart:io';
-import 'dart:ui' as ui;
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_pdfview/flutter_pdfview.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../common/constants/app_colors.dart';
+import '../../common/models/user_data.dart';
+import '../../common/services/auth_service.dart';
+import '../../common/services/payment_mode_service.dart';
 import '../../common/services/receipt_export_service.dart';
 import '../../common/services/receipt_service.dart';
 import '../../common/widgets/common_alert.dart';
@@ -23,63 +23,57 @@ class MyReceiptsPage extends StatefulWidget {
   State<MyReceiptsPage> createState() => _MyReceiptsPageState();
 }
 
-enum _ReceiptPayFilter { all, cash, bank }
+// Payment mode filter: null means "All", otherwise the paymentModeId from the API
+// The filter is stored as (id, name) so we can display the label and filter by name.
 
 class _MyReceiptsPageState extends State<MyReceiptsPage> {
   static const Color _receiptGreen = Color(0xFF09A83A);
   final ReceiptExportService _receiptExportService =
       ReceiptExportService.instance;
+  final TextEditingController _donorSearchController = TextEditingController();
   bool _isReceiptActionRunning = false;
 
   List<_ReceiptItem> _allReceipts = <_ReceiptItem>[];
   bool _isLoading = true;
   String? _loadError;
 
+  List<PaymentModeInfo> _paymentModes = <PaymentModeInfo>[];
+  bool _isLoadingPaymentModes = false;
+
   bool _showCancelled = false;
-  _ReceiptPayFilter _payFilter = _ReceiptPayFilter.all;
-  DateTime? _fromDate;
-  DateTime? _toDate;
+  int? _selectedPaymentModeId; // null = All
+  String _selectedPaymentModeName = ''; // display name for active filter
+  DateTime _selectedReceiptDate = DateTime.now();
+  String _donorSearchQuery = '';
+
+  String _toApiRepType(String userTypeName) {
+    return userTypeName.trim();
+  }
 
   List<_ReceiptItem> get _filteredReceipts {
     Iterable<_ReceiptItem> items = _allReceipts;
 
-    final String donor = (widget.donorName ?? '').trim();
+    final String donor = _donorSearchQuery.isNotEmpty
+        ? _donorSearchQuery
+        : (widget.donorName ?? '').trim();
     if (donor.isNotEmpty) {
       items = items.where(
         (r) => r.donorDisplayName.toLowerCase().contains(donor.toLowerCase()),
       );
     }
 
-    if (!_showCancelled) {
-      items = items.where((r) => !r.isCancelled);
+    if (_showCancelled) {
+      items = items.where((r) => r.isCancelled);
     }
 
-    if (_payFilter == _ReceiptPayFilter.cash) {
-      items = items.where((r) => r.mode == _ReceiptMode.cash);
-    } else if (_payFilter == _ReceiptPayFilter.bank) {
-      items = items.where((r) => r.mode != _ReceiptMode.cash);
-    }
-
-    if (_fromDate != null) {
-      final DateTime from = DateTime(
-        _fromDate!.year,
-        _fromDate!.month,
-        _fromDate!.day,
+    if (_selectedPaymentModeId != null && _selectedPaymentModeName.isNotEmpty) {
+      final String filterName = _selectedPaymentModeName.trim().toLowerCase();
+      items = items.where(
+        (r) => r.paymentMode.trim().toLowerCase() == filterName,
       );
-      items = items.where((r) => !r.date.isBefore(from));
     }
 
-    if (_toDate != null) {
-      final DateTime to = DateTime(
-        _toDate!.year,
-        _toDate!.month,
-        _toDate!.day,
-        23,
-        59,
-        59,
-      );
-      items = items.where((r) => !r.date.isAfter(to));
-    }
+    // Date filtering removed
 
     return items.toList()..sort((a, b) => b.date.compareTo(a.date));
   }
@@ -91,13 +85,53 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
   @override
   void initState() {
     super.initState();
+    _donorSearchQuery = (widget.donorName ?? '').trim();
+    _donorSearchController.text = _donorSearchQuery;
     _loadReceipts();
+    _loadPaymentModes();
+  }
+
+  Future<void> _loadPaymentModes() async {
+    setState(() => _isLoadingPaymentModes = true);
+    try {
+      final List<PaymentModeInfo> modes =
+          await PaymentModeService.instance.fetchPaymentModes();
+      if (!mounted) return;
+      setState(() {
+        _paymentModes = modes;
+        _isLoadingPaymentModes = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isLoadingPaymentModes = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _donorSearchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadReceipts() async {
     try {
-      final List<ReceiptRecord> receipts = await ReceiptService.instance
-          .fetchReceipts();
+      final UserData? userData = await AuthService.instance.currentUserData();
+      if (userData == null) {
+        throw Exception('User data not found. Please login again.');
+      }
+
+      final String repType = _toApiRepType(userData.userTypeName);
+      final int repId = userData.userID;
+      if (repType.isEmpty || repId <= 0) {
+        throw Exception('User type or user ID is missing. Please login again.');
+      }
+
+      final List<ReceiptRecord> receipts =
+          await ReceiptService.instance.fetchReceipts(
+        repType: repType,
+        repId: repId,
+        receiptDate: _selectedReceiptDate,
+      );
       if (!mounted) return;
 
       setState(() {
@@ -119,33 +153,34 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
   Future<void> _openFilterDialog() async {
     final _ReceiptFilterDraft draft = _ReceiptFilterDraft(
       showCancelled: _showCancelled,
-      payFilter: _payFilter,
-      from: _fromDate,
-      to: _toDate,
+      selectedPaymentModeId: _selectedPaymentModeId,
+      selectedPaymentModeName: _selectedPaymentModeName,
     );
 
     final _ReceiptFilterDraft? updated = await showDialog<_ReceiptFilterDraft>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => _ReceiptFilterDialog(draft: draft),
+      builder: (context) => _ReceiptFilterDialog(
+        draft: draft,
+        paymentModes: _paymentModes,
+        isLoadingModes: _isLoadingPaymentModes,
+      ),
     );
 
     if (updated == null) return;
 
     setState(() {
       _showCancelled = updated.showCancelled;
-      _payFilter = updated.payFilter;
-      _fromDate = updated.from;
-      _toDate = updated.to;
+      _selectedPaymentModeId = updated.selectedPaymentModeId;
+      _selectedPaymentModeName = updated.selectedPaymentModeName;
     });
   }
 
   void _resetFilters() {
     setState(() {
       _showCancelled = false;
-      _payFilter = _ReceiptPayFilter.all;
-      _fromDate = null;
-      _toDate = null;
+      _selectedPaymentModeId = null;
+      _selectedPaymentModeName = '';
     });
   }
 
@@ -168,6 +203,152 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
     _loadReceipts();
   }
 
+  Future<void> _pickReceiptDate() async {
+    final DateTime now = DateTime.now();
+    final DateTime initial = _selectedReceiptDate;
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(now.year + 1),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: AppColors.primaryPurple,
+              onPrimary: Colors.white,
+              surface: AppColors.surface,
+              onSurface: AppColors.textDark,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (picked == null) return;
+
+    _donorSearchController.clear();
+    setState(() {
+      _selectedReceiptDate = picked;
+      _isLoading = true;
+      _loadError = null;
+      _donorSearchQuery = '';
+    });
+    _loadReceipts();
+  }
+
+  Widget _buildReceiptDatePicker() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: _pickReceiptDate,
+        child: Ink(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 14,
+          ),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.borderGrey),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.calendar_month_rounded,
+                color: AppColors.primaryPurple,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Receipt Date',
+                      style: TextStyle(
+                        color: AppColors.textGrey,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatDate(_selectedReceiptDate),
+                      style: const TextStyle(
+                        color: AppColors.textDark,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                color: AppColors.textGrey,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDonorSearchField() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      child: TextField(
+        controller: _donorSearchController,
+        onChanged: (value) {
+          setState(() {
+            _donorSearchQuery = value.trim();
+          });
+        },
+        decoration: InputDecoration(
+          hintText: 'Search by donor name',
+          prefixIcon: const Icon(
+            Icons.person_search_rounded,
+            color: AppColors.primaryPurple,
+          ),
+          suffixIcon: _donorSearchController.text.trim().isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear',
+                  onPressed: () {
+                    _donorSearchController.clear();
+                    setState(() {
+                      _donorSearchQuery = '';
+                    });
+                  },
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: AppColors.textGrey,
+                  ),
+                ),
+          filled: true,
+          fillColor: AppColors.surface,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: AppColors.borderGrey),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: AppColors.borderGrey),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(
+              color: AppColors.primaryPurple,
+              width: 1.4,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openReceipt(_ReceiptItem item) {
     final GlobalKey captureKey = GlobalKey();
 
@@ -185,27 +366,53 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
               ),
             );
           },
-          onShare: (fundDetails) => _shareReceiptImage(item, captureKey, fundDetails),
+          onShare: (fundDetails) => _shareReceiptPdf(item, fundDetails),
           onMessage: (fundDetails) => _shareReceiptMessage(item, fundDetails),
         ),
       ),
     );
   }
 
-  ReceiptExportData _toExportData(_ReceiptItem item, List<ReceiptFundDetail> fundDetails) {
+  ReceiptExportData _toExportData(
+      _ReceiptItem item, List<ReceiptFundDetail> fundDetails) {
+    final String donorMobile = fundDetails.isNotEmpty
+        ? fundDetails.first.donorMobile
+        : item.mobile;
+    final String donorEmail = fundDetails.isNotEmpty
+        ? fundDetails.first.donorEmail
+        : '';
+    final String companyName = fundDetails.isNotEmpty
+        ? fundDetails.first.companyName
+        : '';
+
+    // The receipt list response carries no address fields, so item.addressLines
+    // falls back to 'Address not provided'. Prefer donorAddress from the fund
+    // details response, which has the full address.
+    final String apiDonorAddress =
+        fundDetails.isNotEmpty ? fundDetails.first.donorAddress.trim() : '';
+    final String address = apiDonorAddress.isNotEmpty
+        ? apiDonorAddress
+        : item.addressLines.join(', ');
+    // donorAddress already ends with '<district> - <pincode>', so appending the
+    // pincode again downstream would duplicate it.
+    final String pincode = apiDonorAddress.isNotEmpty ? '' : item.pincode;
+
     return ReceiptExportData(
       receiptId: item.receiptId,
       receiptNo: item.receiptNo,
-      receiptDate: _formatDateTime(item.date),
+      receiptDate: _formatDate(item.date),
       donorName: item.donorDisplayName,
-      address: item.addressLines.join(', '),
-      pincode: item.pincode,
+      address: address,
+      pincode: pincode,
       fundType: item.fundType,
       amount: 'INR ${_formatMoney(item.amount)}',
-      paymentMode: item.mode.listLabel,
+      paymentMode: item.paymentMode,
       monthLabel: item.monthLabel,
       notes: item.notes,
       fundDetails: fundDetails,
+      donorMobile: donorMobile.trim(),
+      donorEmail: donorEmail.trim(),
+      companyName: companyName.trim(),
     );
   }
 
@@ -272,57 +479,28 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
     }
   }
 
-  Future<File> _captureReceiptImage(
-    GlobalKey captureKey,
+  Future<void> _shareReceiptPdf(
     _ReceiptItem item,
-  ) async {
-    final BuildContext? captureContext = captureKey.currentContext;
-    if (captureContext == null) {
-      throw StateError('Receipt image is not ready yet.');
-    }
-
-    final RenderRepaintBoundary? boundary =
-        captureContext.findRenderObject() as RenderRepaintBoundary?;
-    if (boundary == null) {
-      throw StateError('Receipt image could not be captured.');
-    }
-
-    await WidgetsBinding.instance.endOfFrame;
-
-    final ui.Image image = await boundary.toImage(pixelRatio: 3.0);
-    final ByteData? byteData = await image.toByteData(
-      format: ui.ImageByteFormat.png,
-    );
-    if (byteData == null) {
-      throw StateError('Receipt image encoding failed.');
-    }
-
-    final Directory tempDir = await getTemporaryDirectory();
-    final String fileName = _sanitizeFileName(
-      'receipt_${item.receiptId}_${item.receiptNo}_share',
-    );
-    final File file = File('${tempDir.path}/$fileName.png');
-    await file.writeAsBytes(byteData.buffer.asUint8List());
-    return file;
-  }
-
-  Future<void> _shareReceiptImage(
-    _ReceiptItem item,
-    GlobalKey captureKey,
     List<ReceiptFundDetail> fundDetails,
   ) async {
-    final File? imageFile = await _runReceiptAction<File>(
-      loadingText: 'Preparing receipt image...',
+    final ReceiptExportData data = _toExportData(item, fundDetails);
+    final Directory tempDir = await getTemporaryDirectory();
+    final File? pdfFile = await _runReceiptAction<File>(
+      loadingText: 'Preparing PDF...',
       errorTitle: 'Share failed',
-      task: () => _captureReceiptImage(captureKey, item),
+      task: () => buildReceiptPdfFile(
+        data: data,
+        targetDir: tempDir,
+        fileNameSuffix: DateTime.now().millisecondsSinceEpoch.toString(),
+      ),
     );
-    if (imageFile == null) return;
+    if (pdfFile == null) return;
 
     try {
       await Share.shareXFiles(
-        <XFile>[XFile(imageFile.path)],
+        <XFile>[XFile(pdfFile.path)],
         subject: 'Receipt ${item.receiptNo}',
-        text: 'Please find receipt ${item.receiptNo} attached.',
+        text: _receiptExportService.buildShareText(data),
       );
     } catch (error) {
       if (!mounted) return;
@@ -334,7 +512,8 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
     }
   }
 
-  Future<void> _shareReceiptMessage(_ReceiptItem item, List<ReceiptFundDetail> fundDetails) async {
+  Future<void> _shareReceiptMessage(
+      _ReceiptItem item, List<ReceiptFundDetail> fundDetails) async {
     try {
       final ReceiptExportData data = _toExportData(item, fundDetails);
       await Share.share(_receiptExportService.buildShareText(data));
@@ -351,6 +530,8 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
   @override
   Widget build(BuildContext context) {
     final List<_ReceiptItem> receipts = _filteredReceipts;
+    final bool showTotalBar =
+        !_isLoading && _loadError == null && receipts.isNotEmpty;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -362,43 +543,42 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
             onPressed: _refreshReceipts,
             icon: const Icon(Icons.refresh_rounded, size: 20),
           ),
-          IconButton(
-            tooltip: 'Search receipt',
-            onPressed: _openSearch,
-            icon: const Icon(Icons.search_rounded),
-          ),
         ],
       ),
       bottomNavigationBar: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              color: const Color(0xFFE7E7E7),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  const Text(
-                    'TOTAL',
-                    style: TextStyle(
-                      color: AppColors.textGrey,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.3,
+            if (showTotalBar)
+              Container(
+                color: const Color(0xFFE7E7E7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    const Text(
+                      'TOTAL',
+                      style: TextStyle(
+                        color: AppColors.textGrey,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.3,
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '₹ ${_formatMoney(_totalAmount)}',
-                    style: const TextStyle(
-                      color: AppColors.textGrey,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
+                    const Spacer(),
+                    Text(
+                      '₹ ${_formatMoney(_totalAmount)}',
+                      style: const TextStyle(
+                        color: AppColors.textGrey,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
             _ReceiptListBottomBar(
               onFilter: _openFilterDialog,
               onReset: _resetFilters,
@@ -410,59 +590,69 @@ class _MyReceiptsPageState extends State<MyReceiptsPage> {
       body: SafeArea(
         child: _isLoading
             ? const Center(child: CircularProgressIndicator())
-            : _loadError != null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        Icons.error_outline_rounded,
-                        size: 48,
-                        color: AppColors.textGrey,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        _loadError!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: AppColors.textGrey,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed: _refreshReceipts,
-                        child: const Text('Try Again'),
-                      ),
-                    ],
+            : Column(
+                children: [
+                  _buildReceiptDatePicker(),
+                  _buildDonorSearchField(),
+                  Expanded(
+                    child: _loadError != null
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline_rounded,
+                                    size: 48,
+                                    color: AppColors.textGrey,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _loadError!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: AppColors.textGrey,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  FilledButton(
+                                    onPressed: _refreshReceipts,
+                                    child: const Text('Try Again'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : receipts.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'No receipts found',
+                                  style: TextStyle(
+                                    color: AppColors.textGrey.withOpacity(0.85),
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 4, 14, 16),
+                                itemCount: receipts.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(height: 14),
+                                itemBuilder: (context, index) {
+                                  final _ReceiptItem item = receipts[index];
+                                  return _ReceiptCard(
+                                    item: item,
+                                    receiptGreen: _receiptGreen,
+                                    onTap: () => _openReceipt(item),
+                                  );
+                                },
+                              ),
                   ),
-                ),
-              )
-            : receipts.isEmpty
-            ? Center(
-                child: Text(
-                  'No receipts found',
-                  style: TextStyle(
-                    color: AppColors.textGrey.withOpacity(0.85),
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              )
-            : ListView.separated(
-                padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
-                itemCount: receipts.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 14),
-                itemBuilder: (context, index) {
-                  final _ReceiptItem item = receipts[index];
-                  return _ReceiptCard(
-                    item: item,
-                    receiptGreen: _receiptGreen,
-                    onTap: () => _openReceipt(item),
-                  );
-                },
+                ],
               ),
       ),
     );
@@ -478,9 +668,10 @@ class _ReceiptItem {
     required this.addressLines,
     required this.pincode,
     required this.monthLabel,
-    required this.mode,
+    required this.paymentMode,
     required this.amount,
     required this.fundType,
+    required this.mobile,
     this.isCancelled = false,
     this.notes = '',
   });
@@ -494,20 +685,15 @@ class _ReceiptItem {
       addressLines: record.addressLines,
       pincode: record.pincode,
       monthLabel: record.monthLabel,
-      mode: _parseMode(record.paymentMode),
+      paymentMode: record.paymentMode.trim().isNotEmpty
+          ? record.paymentMode.trim().toUpperCase()
+          : 'UNKNOWN',
       amount: record.amount,
       fundType: record.fundType,
+      mobile: record.mobile,
       isCancelled: record.isCancelled,
       notes: record.notes.trim(),
     );
-  }
-
-  static _ReceiptMode _parseMode(String value) {
-    final String normalized = value.trim().toLowerCase();
-    if (normalized.contains('cash')) return _ReceiptMode.cash;
-    if (normalized.contains('upi')) return _ReceiptMode.upi;
-    if (normalized.contains('cheque')) return _ReceiptMode.cheque;
-    return _ReceiptMode.neft;
   }
 
   final int receiptId;
@@ -517,21 +703,12 @@ class _ReceiptItem {
   final List<String> addressLines;
   final String pincode;
   final String monthLabel;
-  final _ReceiptMode mode;
+  final String paymentMode; // raw value from API, uppercased
   final double amount;
   final String fundType;
+  final String mobile;
   final bool isCancelled;
   final String notes;
-}
-
-enum _ReceiptMode {
-  cash('CASH'),
-  cheque('BANK'),
-  neft('BANK'),
-  upi('BANK');
-
-  const _ReceiptMode(this.listLabel);
-  final String listLabel;
 }
 
 class _ReceiptCard extends StatelessWidget {
@@ -547,143 +724,118 @@ class _ReceiptCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color headerColor = item.isCancelled
-        ? AppColors.textGrey.withOpacity(0.65)
-        : receiptGreen;
+    final Color modeColor =
+        item.isCancelled ? AppColors.textGrey : receiptGreen;
 
     return Material(
       color: AppColors.surface,
-      elevation: 2,
+      elevation: 1.5,
       shadowColor: const Color(0x14000000),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         onTap: onTap,
         child: Container(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.borderGrey),
           ),
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
           child: Column(
             children: [
-              Container(
-                height: 46,
-                decoration: BoxDecoration(
-                  color: headerColor,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(12),
-                  ),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Row(
-                  children: [
-                    Text(
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
                       item.receiptNo,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      _formatDate(item.date),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-                child: Column(
-                  children: [
-                    Text(
-                      item.donorDisplayName,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: AppColors.primaryPurple,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w400,
+                        color: AppColors.textDark,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
                         letterSpacing: 0.2,
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    ...item.addressLines.map(
-                      (line) => Text(
-                        line,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: AppColors.textGrey,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w400,
-                          height: 1.15,
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: modeColor.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          item.paymentMode,
+                          style: TextStyle(
+                            color: modeColor,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.7,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      item.pincode,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: AppColors.textGrey,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                height: 2,
-                width: double.infinity,
-                color: AppColors.primaryPurple.withOpacity(0.65),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.monthLabel,
-                        style: const TextStyle(
-                          color: AppColors.textGrey,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
+                      if (item.isCancelled)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.red.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            'CANCELLED',
+                            style: TextStyle(
+                              color: Colors.red,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.7,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    Text(
-                      item.mode.listLabel,
-                      style: TextStyle(
-                        color: item.isCancelled
-                            ? AppColors.textGrey
-                            : receiptGreen,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.6,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '₹  ${_formatMoney(item.amount)}',
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      item.mobile.isNotEmpty
+                          ? '${item.donorDisplayName} - ${item.mobile}'
+                          : item.donorDisplayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: AppColors.textGrey,
-                        fontSize: 18,
+                        color: AppColors.primaryPurple,
+                        fontSize: 15,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 14),
+                  Text(
+                    '₹ ${_formatMoney(item.amount)}',
+                    style: TextStyle(
+                      color: item.isCancelled
+                          ? AppColors.textGrey
+                          : AppColors.textDark,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -787,21 +939,25 @@ class _BottomAction extends StatelessWidget {
 class _ReceiptFilterDraft {
   _ReceiptFilterDraft({
     required this.showCancelled,
-    required this.payFilter,
-    required this.from,
-    required this.to,
+    required this.selectedPaymentModeId,
+    required this.selectedPaymentModeName,
   });
 
   bool showCancelled;
-  _ReceiptPayFilter payFilter;
-  DateTime? from;
-  DateTime? to;
+  int? selectedPaymentModeId; // null = All
+  String selectedPaymentModeName; // empty = All
 }
 
 class _ReceiptFilterDialog extends StatefulWidget {
-  const _ReceiptFilterDialog({required this.draft});
+  const _ReceiptFilterDialog({
+    required this.draft,
+    required this.paymentModes,
+    required this.isLoadingModes,
+  });
 
   final _ReceiptFilterDraft draft;
+  final List<PaymentModeInfo> paymentModes;
+  final bool isLoadingModes;
 
   @override
   State<_ReceiptFilterDialog> createState() => _ReceiptFilterDialogState();
@@ -809,60 +965,14 @@ class _ReceiptFilterDialog extends StatefulWidget {
 
 class _ReceiptFilterDialogState extends State<_ReceiptFilterDialog> {
   late bool _showCancelled = widget.draft.showCancelled;
-  late _ReceiptPayFilter _pay = widget.draft.payFilter;
-  DateTime? _from;
-  DateTime? _to;
-
-  @override
-  void initState() {
-    super.initState();
-    _from = widget.draft.from;
-    _to = widget.draft.to;
-  }
-
-  Future<void> _pickFrom() async {
-    final DateTime now = DateTime.now();
-    final DateTime initial = _from ?? now;
-    final DateTime? picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(now.year + 1),
-    );
-    if (picked == null) return;
-    setState(() => _from = picked);
-  }
-
-  Future<void> _pickTo() async {
-    final DateTime now = DateTime.now();
-    final DateTime initial = _to ?? now;
-    final DateTime? picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(now.year + 1),
-    );
-    if (picked == null) return;
-    setState(() => _to = picked);
-  }
+  late int? _selectedModeId = widget.draft.selectedPaymentModeId;
+  late String _selectedModeName = widget.draft.selectedPaymentModeName;
 
   Future<void> _apply() async {
-    if (_from != null && _to != null) {
-      if (_to!.isBefore(_from!)) {
-        await CommonAlert.showInfo(
-          context,
-          title: 'Invalid date range',
-          message: 'To date should be on/after From date.',
-        );
-        return;
-      }
-    }
-
     final _ReceiptFilterDraft draft = _ReceiptFilterDraft(
       showCancelled: _showCancelled,
-      payFilter: _pay,
-      from: _from,
-      to: _to,
+      selectedPaymentModeId: _selectedModeId,
+      selectedPaymentModeName: _selectedModeName,
     );
 
     if (!mounted) return;
@@ -907,36 +1017,98 @@ class _ReceiptFilterDialogState extends State<_ReceiptFilterDialog> {
                 ),
                 const SizedBox(height: 12),
                 _OutlineTile(
-                  child: Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    children: [
-                      _PayRadio(
-                        label: 'ALL',
-                        value: _ReceiptPayFilter.all,
-                        groupValue: _pay,
-                        onChanged: (v) => setState(() => _pay = v),
-                      ),
-                      _PayRadio(
-                        label: 'CASH',
-                        value: _ReceiptPayFilter.cash,
-                        groupValue: _pay,
-                        onChanged: (v) => setState(() => _pay = v),
-                      ),
-                      _PayRadio(
-                        label: 'BANK',
-                        value: _ReceiptPayFilter.bank,
-                        groupValue: _pay,
-                        onChanged: (v) => setState(() => _pay = v),
-                      ),
-                    ],
-                  ),
+                  child: widget.isLoadingModes
+                      ? const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Center(child: CircularProgressIndicator()),
+                        )
+                      : Column(
+                          children: [
+                            // "ALL" + first mode side by side
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _PayRadio<int?>(
+                                    label: 'ALL',
+                                    value: null,
+                                    groupValue: _selectedModeId,
+                                    onChanged: (v) => setState(() {
+                                      _selectedModeId = null;
+                                      _selectedModeName = '';
+                                    }),
+                                  ),
+                                ),
+                                if (widget.paymentModes.isNotEmpty)
+                                  Expanded(
+                                    child: _PayRadio<int?>(
+                                      label: widget.paymentModes.first.name
+                                          .toUpperCase(),
+                                      value:
+                                          widget.paymentModes.first.paymentModeId,
+                                      groupValue: _selectedModeId,
+                                      onChanged: (v) => setState(() {
+                                        _selectedModeId = widget
+                                            .paymentModes.first.paymentModeId;
+                                        _selectedModeName =
+                                            widget.paymentModes.first.name;
+                                      }),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            // Remaining modes paired into rows of 2
+                            ...() {
+                              final List<PaymentModeInfo> rest =
+                                  widget.paymentModes.skip(1).toList();
+                              final List<Widget> rows = <Widget>[];
+                              for (int i = 0; i < rest.length; i += 2) {
+                                final PaymentModeInfo left = rest[i];
+                                final PaymentModeInfo? right =
+                                    i + 1 < rest.length ? rest[i + 1] : null;
+                                rows.add(
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: _PayRadio<int?>(
+                                            label: left.name.toUpperCase(),
+                                            value: left.paymentModeId,
+                                            groupValue: _selectedModeId,
+                                            onChanged: (v) => setState(() {
+                                              _selectedModeId =
+                                                  left.paymentModeId;
+                                              _selectedModeName = left.name;
+                                            }),
+                                          ),
+                                        ),
+                                        if (right != null)
+                                          Expanded(
+                                            child: _PayRadio<int?>(
+                                              label: right.name.toUpperCase(),
+                                              value: right.paymentModeId,
+                                              groupValue: _selectedModeId,
+                                              onChanged: (v) => setState(() {
+                                                _selectedModeId =
+                                                    right.paymentModeId;
+                                                _selectedModeName = right.name;
+                                              }),
+                                            ),
+                                          )
+                                        else
+                                          const Expanded(child: SizedBox()),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }
+                              return rows;
+                            }(),
+                          ],
+                        ),
                 ),
-                const SizedBox(height: 12),
-                _DateField(value: _from, onTap: _pickFrom),
-                const SizedBox(height: 12),
-                _DateField(value: _to, onTap: _pickTo),
+
+
               ],
             ),
           ),
@@ -991,7 +1163,7 @@ class _OutlineTile extends StatelessWidget {
   }
 }
 
-class _PayRadio extends StatelessWidget {
+class _PayRadio<T> extends StatelessWidget {
   const _PayRadio({
     required this.label,
     required this.value,
@@ -1000,69 +1172,41 @@ class _PayRadio extends StatelessWidget {
   });
 
   final String label;
-  final _ReceiptPayFilter value;
-  final _ReceiptPayFilter groupValue;
-  final ValueChanged<_ReceiptPayFilter> onChanged;
+  final T value;
+  final T groupValue;
+  final ValueChanged<T?> onChanged;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Radio<_ReceiptPayFilter>(
+        Radio<T>(
           value: value,
           groupValue: groupValue,
           activeColor: AppColors.primaryPurple,
-          onChanged: (v) {
-            if (v == null) return;
-            onChanged(v);
-          },
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          onChanged: onChanged,
         ),
-        Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ],
     );
   }
 }
 
-class _DateField extends StatelessWidget {
-  const _DateField({required this.value, required this.onTap});
 
-  final DateTime? value;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final String text = value == null ? 'DD/MM/YYYY' : _formatDate(value!);
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: _OutlineTile(
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                text,
-                style: TextStyle(
-                  color: value == null
-                      ? AppColors.textGrey.withOpacity(0.7)
-                      : AppColors.textDark,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            const Icon(
-              Icons.calendar_month_rounded,
-              color: AppColors.primaryPurple,
-              size: 26,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 class _ReceiptSearchPage extends StatefulWidget {
   const _ReceiptSearchPage({
@@ -1189,7 +1333,8 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
 
   Future<void> _loadFundDetails() async {
     try {
-      final details = await ReceiptService.instance.fetchReceiptFundDetails(widget.receipt.receiptId);
+      final details = await ReceiptService.instance
+          .fetchReceiptFundDetails(widget.receipt.receiptId);
       if (mounted) {
         setState(() {
           _fundDetails = details;
@@ -1212,17 +1357,24 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
         companyId: 0,
         companyName: '',
         regionName: '',
+        regionAddress: '',
         companyAddress: '',
         email: '',
         mobile: '',
         fundName: widget.receipt.fundType,
         amount: widget.receipt.amount,
+        donorMobile: widget.receipt.mobile,
+        donorEmail: '',
+        donorAddress: widget.receipt.addressLines.join(', '),
+        signURL: '',
       )
     ];
   }
 
   @override
   Widget build(BuildContext context) {
+    final String signUrl =
+        _fundDetails.isNotEmpty ? _fundDetails.first.signURL.trim() : '';
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('Receipt View')),
@@ -1386,6 +1538,7 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
                     ),
                   ),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Container(
                         width: double.infinity,
@@ -1412,7 +1565,7 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
                       ),
                       _ReceiptLine(
                         icon: Icons.calendar_month_rounded,
-                        label: '${_formatDateTime(widget.receipt.date)}',
+                        label: _formatDate(widget.receipt.date),
                       ),
                       _ReceiptLine(
                         icon: Icons.currency_rupee_rounded,
@@ -1421,6 +1574,12 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
                       _ReceiptLine(
                         icon: Icons.grid_view_rounded,
                         label: widget.receipt.monthLabel,
+                      ),
+                      _ReceiptLine(
+                        icon: Icons.phone_android_rounded,
+                        label: widget.receipt.mobile.isNotEmpty
+                            ? widget.receipt.mobile
+                            : 'N/A',
                       ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -1445,14 +1604,17 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
                                       width: 20,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2,
-                                        valueColor: AlwaysStoppedAnimation<Color>(AppColors.primaryPurple),
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                                AppColors.primaryPurple),
                                       ),
                                     ),
                                   ),
                                 )
                               else
                                 ..._displayDetails.map((detail) => Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 4),
                                       child: Row(
                                         children: [
                                           Expanded(
@@ -1479,13 +1641,45 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
                                       ),
                                     )),
                               const SizedBox(height: 8),
-                              Text(
-                                'Payed as :${widget.receipt.mode == _ReceiptMode.cash ? 'CASH' : 'BANK'}',
-                                style: const TextStyle(
-                                  color: AppColors.primaryPurple,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                               Row(
+                                children: [
+                                  Text(
+                                    'Payed as : ${widget.receipt.paymentMode}',
+                                    style: const TextStyle(
+                                      color: AppColors.primaryPurple,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  if (widget.receipt.isCancelled) ...[
+                                    const SizedBox(width: 10),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.red.withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: Colors.red, width: 1),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            'CANCELLED',
+                                            style: TextStyle(
+                                              color: Colors.red,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 0.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ],
                           ),
@@ -1516,51 +1710,92 @@ class _ReceiptViewPageState extends State<_ReceiptViewPage> {
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              const SizedBox(height: 6),
-                              Text(
-                                widget.receipt.notes,
-                                style: const TextStyle(
-                                  color: AppColors.textGrey,
-                                  fontWeight: FontWeight.w600,
+                              const SizedBox(height: 10),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.background,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: AppColors.borderGrey),
+                                ),
+                                child: Text(
+                                  widget.receipt.notes,
+                                  style: const TextStyle(
+                                    color: AppColors.textGrey,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                         ),
                       ],
-                      const Divider(height: 1),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Signature',
-                              style: TextStyle(
-                                color: AppColors.textGrey,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Container(
-                              height: 110,
-                              decoration: BoxDecoration(
-                                color: AppColors.background,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: AppColors.borderGrey),
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                'Signature preview (TODO)',
+                      if (signUrl.isNotEmpty) ...[
+                        const Divider(height: 1),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Signature',
                                 style: TextStyle(
-                                  color: AppColors.textGrey.withOpacity(0.8),
-                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textGrey,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 10),
+                              Container(
+                                height: 110,
+                                width: double.infinity,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: AppColors.primaryPurple.withOpacity(0.2),
+                                    width: 1,
+                                  ),
+                                ),
+                                alignment: Alignment.center,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8.0),
+                                  child: Image.network(
+                                    signUrl,
+                                    fit: BoxFit.contain,
+                                    loadingBuilder: (context, child, loadingProgress) {
+                                      if (loadingProgress == null) return child;
+                                      return const Center(
+                                        child: SizedBox(
+                                          width: 24,
+                                          height: 24,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            valueColor: AlwaysStoppedAnimation<Color>(
+                                              AppColors.primaryPurple,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    errorBuilder: (context, error, stackTrace) {
+                                      return Text(
+                                        'Failed to load signature image.',
+                                        style: TextStyle(
+                                          color: Colors.red.shade400,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -1731,32 +1966,11 @@ class _ReceiptViewBottomBar extends StatelessWidget {
   }
 }
 
-String _sanitizeFileName(String value) {
-  return value.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
-}
-
 String _formatDate(DateTime date) {
   final String dd = date.day.toString().padLeft(2, '0');
   final String mm = date.month.toString().padLeft(2, '0');
   final String yyyy = date.year.toString();
   return '$dd/$mm/$yyyy';
-}
-
-String _formatDateTime(DateTime date) {
-  String two(int n) => n.toString().padLeft(2, '0');
-  final String dd = two(date.day);
-  final String mm = two(date.month);
-  final String yyyy = date.year.toString();
-
-  int hour = date.hour;
-  final String ampm = hour >= 12 ? 'PM' : 'AM';
-  hour = hour % 12;
-  if (hour == 0) hour = 12;
-
-  final String hh = two(hour);
-  final String min = two(date.minute);
-
-  return '$dd/$mm/$yyyy $hh:$min $ampm';
 }
 
 String _formatMoney(double value) {
